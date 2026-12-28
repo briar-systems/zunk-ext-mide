@@ -8,7 +8,7 @@ Connects [zunk](https://github.com/briar-systems/zunk) to the [mide](https://git
 zunk install https://github.com/briar-systems/zunk-ext-mide
 ```
 
-It asks for permission to run `mide` and to take over what the model is told, which it needs to leave its tool out while no editor is there.
+Requires zunk 0.2.0 or later. It asks for permission to run `mide`. There is no need to configure a separate MCP server or choose a provider of `context`.
 
 It needs mide on the path, with MCP on: run "MCP: Turn On or Off" from the palette, or set this in mide's `config.toml`.
 
@@ -27,9 +27,9 @@ enabled = true
 
 The editor is the one that has the project folder, or a folder above it, open. If there is none, it is the only one that has a folder inside the project open. It is looked for each time you write, so it can be closed and opened as you like. Without one, nothing is sent to the model.
 
-## Tool
+## Tools
 
-One tool, `mide`, adds about 640 bytes to each request while an editor is there.
+While the editor is there, `mide` offers these actions:
 
 | `do` | What the model gets |
 |---|---|
@@ -37,6 +37,11 @@ One tool, `mide`, adds about 640 bytes to each request while an editor is there.
 | `problems` | What the language server and the last build found, for a file or the project |
 | `read` | A file with unsaved changes, as the editor has it |
 | `save` | Writes the unsaved changes of a file to disk. Asks for approval |
+| `tools` | Names of the native tools, or the description and arguments of the one named by `tool` |
+
+`mide_call` uses those tools on the same connection. For example, ask `mide` for `{"do":"tools","tool":"code"}`, then call `mide_call` with `{"tool":"code","arguments":{"what":"symbols","path":"src/main.mach"}}`. Only the schema you ask for is sent. Paths in these calls are as the editor names them, which can differ from the project. The extension picks the instance.
+
+**Approving a native call lets the model work in the editor as you can.** That includes the other open folders, the keyboard and the shell. Check the arguments. The default policy asks even for native reads. For changes with zunk undo, keep using zunk's file tools. When pairing in a live buffer, read it first and pass its version with the change. Use mide's undo for those edits. Neither zunk undo nor mide undo takes back a shell command.
 
 `/mide` shows whether zunk works with an editor, and looks for it again.
 
@@ -56,7 +61,7 @@ One tool, `mide`, adds about 640 bytes to each request while an editor is there.
 - `wait` is passed over while subagents work, as they would have to wait too.
 - An editor that takes longer than a second to answer is left alone for 30 seconds, and its unsaved text is not looked at in that time. mide still keeps it.
 - mide cannot tell zunk that its MCP is off, so that looks the same as no mide.
-- Another extension that also takes over `context` cannot be used at the same time unless you choose one.
+- Native waits are in milliseconds. They are refused while agents are at work. For `shell`, use `wait` rather than `until_exit` and pass `run` to wait again.
 
 ## Test
 

@@ -20,6 +20,7 @@ use std.text
 use zunk.agent
 use zunk.diff
 use zunk.journal
+use zunk.outside
 use zunk.role
 use zunk.session
 use zunk.store
@@ -291,17 +292,23 @@ fun file_save(input: any) str do
     ret "saved {input.path}"
 end
 
+# whether a wait on the editor could hold up an agent at the gate
+fun agents_work() bool do
+    for _, is_working in working do
+        if is_working do
+            ret true
+        end
+    end
+    ret false
+end
+
 # say where the user is now, or once they have moved
 # ---
 # input: { wait }
 # ret:   the text for the model
 fun user_read(input: any) str do
     var said: str = ""
-    var is_busy: bool = false
-    for _, is_working in working do
-        is_busy = is_busy or is_working
-    end
-    if (input.wait or 0) > 0 and is_busy do
+    if (input.wait or 0) > 0 and agents_work() do
         said = "Not waited, as agents are at work. "
     end
     or (input.wait or 0) > 0 and not editor.user_wait(math.min(input.wait, WAIT_MOST)) do
@@ -312,7 +319,7 @@ end
 
 # tool.mide
 # ---
-# input: { do, path, from, wait }
+# input: { do, path, from, wait, tool }
 # ret:   what the editor says
 fun mide_take(input: any) any do
     if not editor.is_on() and not editor.find() do
@@ -334,7 +341,44 @@ fun mide_take(input: any) any do
     if input["do"] == "save" do
         ret file_save(input)
     end
-    fail "do is user, problems, read or save"
+    if input["do"] == "tools" do
+        ret editor.tools_describe(input.tool or "")
+    end
+    fail "do is user, problems, read, save or tools"
+end
+
+# tool.mide_call: work in the editor itself, with approval separate from the file tools
+# ---
+# input: { tool, arguments }
+# ret:   the editor's answer
+fun call_take(input: any) any do
+    var tool: str = input.tool
+    var args: rec = input.arguments or {}
+    if tool == "instances" or args.instance != nil do
+        fail "the editor is always the one with this project open"
+    end
+
+    # the same connection answers gates. a command can keep running between calls instead
+    if tool == "shell" and args.until_exit do
+        fail "use wait instead of until_exit, then run to wait again"
+    end
+    var ms: num = args.wait or 0
+    if tool == "wait" do
+        ms = args.ms or 5000
+    end
+    or tool == "shell" and args.wait == nil do
+        ms = 10000
+    end
+    if ms > 0 and agents_work() do
+        fail "cannot wait for mide while agents are at work"
+    end
+    var seconds: num = math.min(math.max(ms, 0) / 1000, WAIT_MOST)
+    var answer: any = editor.ask(tool, args, editor.ANSWER_SECONDS + seconds)
+    var said: str = outside.data_mark("mide", answer.text)
+    if not answer.ok do
+        fail said
+    end
+    ret said
 end
 
 # command.mide: look for the editor again and say what came of it
@@ -381,18 +425,29 @@ if agent.depth() == 0 do
     role.provide("gate.mide", call_gate)
     role.provide("tool.mide", mide_take, {
         applies: "mide",
-        about: "The user's editor. user: where they are and what they selected, or with wait their next move. problems: errors from its language server and last build. read: a file with unsaved changes, as the editor has it. save: write those to disk, needed before you can change the file.",
+        about: "The user's editor. user: where they are and what they selected, or with wait their next move. problems: errors from its language server and last build. read: a file with unsaved changes, as the editor has it. save: write those to disk, needed before you can change the file. tools: list native mide tools or describe one for mide_call.",
         input: {
             type: "object",
             properties: {
-                do: { type: "string", enum: ["user", "problems", "read", "save"] },
+                do: { type: "string", enum: ["user", "problems", "read", "save", "tools"] },
+                tool: { type: "string", description: "Native tool to describe" },
                 path: { type: "string", description: "Optional for problems" },
                 from: { type: "integer", description: "First line to read" },
                 wait: { type: "integer", description: "Seconds, at most {WAIT_MOST}" }
             },
             required: ["do"]
         },
-        reads: { input: { do: ["user", "problems", "read"], path: true, from: true, wait: true } }
+        reads: { input: { do: ["user", "problems", "read", "tools"], tool: true, path: true, from: true, wait: true } }
+    })
+    role.provide("tool.mide_call", call_take, {
+        applies: "mide",
+        is_marked: true,
+        about: "Pair in this project's editor. See mide do=tools for state, code, read, replace, run, shell, canvas and more. Use mide's paths, omit instance. Read before editing, pass version. Editor actions are not in zunk undo. For shell use wait, not until_exit.",
+        input: {
+            type: "object",
+            properties: { tool: { type: "string" }, arguments: { type: "object" } },
+            required: ["tool"]
+        }
     })
     role.provide("command.mide", state_tell, { about: "Show whether zunk works with your mide", is_sessionless: true })
 

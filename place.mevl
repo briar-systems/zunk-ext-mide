@@ -1,0 +1,130 @@
+# paths, as zunk and the model name them and as mide does
+#
+# mide names a file from the folder it has open, or with several from the name of one, and that need
+# not be the folder zunk works in. so every path is made whole before it is compared or sent, and
+# written from zunk's folder for the model.
+
+use std.text
+use zunk.session
+
+# work out the parts of a path that point back or nowhere
+# ---
+# path: a whole path
+# ret:  it without them
+fun path_clean(path: str) str do
+    var parts: []str = []
+    for part in text.split(path, "/") do
+        if part == ".." do
+            parts.pop()
+        end
+        or part != "" and part != "." do
+            parts.push(part)
+        end
+    end
+    ret "/" + text.join(parts, "/")
+end
+
+# make a path whole
+# ---
+# folder: the folder it is written from
+# path:   the path, which can be whole already
+# ret:    the whole path
+fun path_whole(folder: str, path: str) str do
+    if text.starts(path, "/") do
+        ret path_clean(path)
+    end
+    ret path_clean("{folder}/{path}")
+end
+
+# whether a path is a folder or in it
+# ---
+# folder: the whole path of the folder
+# path:   the whole path
+# ret:    whether it is
+fun path_is_in(folder: str, path: str) bool do
+    ret path == folder or text.starts(path, folder + "/")
+end
+
+# write a path of the project the way the model does
+# ---
+# path: the whole path
+# ret:  the path from zunk's folder
+fun path_show(path: str) str do
+    var folder: str = session.folder()
+    if path_is_in(folder, path) and path != folder do
+        ret path[(folder.len + 2)..]
+    end
+    ret path
+end
+
+# make a path whole that mide wrote
+# ---
+# state: what mide said of itself, with its folder, and with folders when it has several open
+# name:  the path
+# ret:   the whole path
+fun name_whole(state: any, name: str) str do
+    for one in (state.folders or []) as []any do
+        if path_is_in(one.name, name) do
+            ret path_clean((one.path as str) + name[((one.name as str).len + 1)..])
+        end
+    end
+    ret path_whole(state.folder, name)
+end
+
+# find the editor for a folder, by the rule mide mcp has: the one with a folder that holds it, the
+# deepest such, or the one with a folder in it when there is just one
+# ---
+# listed: what the tool instances says, a line for each editor: instance, its id and its folders
+# folder: the folder
+# ret:    { id, is_other }: the editor's id, 0 for none, and whether the one there is cannot be
+#         talked to, as it is another version than mide mcp
+fun instance_pick(listed: str, folder: str) any do
+    var held: any = { id: "", depth: 0 }
+    var within: []str = []
+    var is_other: bool = false
+    for line in text.split(listed, "\n") do
+        var parts: []str = text.split(line, " ")
+        var at: int = text.find(line, "  ")
+        if parts[1] != "instance" or at == 0 do
+            cnt
+        end
+
+        # a folder can have a comma in its name, so the ones that would hold this one are looked for
+        var folders: str = ", {line[(at + 2)..]}, "
+        var depth: int = 0
+        var above: str = folder
+        for above != "" and depth == 0 do
+            if text.find(folders, ", {above}, ") != 0 or text.find(folders, ", {above}  (") != 0 do
+                depth = above.len
+            end
+            above = path_above(above)
+        end
+        var is_within: bool = text.find(folders, ", {folder}/") != 0
+
+        if text.find(line, "  (cannot be asked") != 0 do
+            is_other = is_other or depth > 0 or is_within
+            cnt
+        end
+        if depth > held.depth do
+            held = { id: parts[2], depth: depth }
+        end
+        if is_within do
+            within.push(parts[2])
+        end
+    end
+
+    if held.id == "" and within.len == 1 do
+        held.id = within[1]
+    end
+    ret { id: held.id, is_other: is_other and held.id == "" }
+end
+
+# get the folder a path is in
+# ---
+# path: a whole path
+# ret:  the folder, or "" when there is none but the root
+fun path_above(path: str) str do
+    var parts: []str = text.split(path, "/")
+    parts.pop()
+    ret text.join(parts, "/")
+end

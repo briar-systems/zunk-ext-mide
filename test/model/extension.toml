@@ -1,0 +1,3 @@
+name    = "scripted"
+version = "0.1.0"
+about   = "A model that does what the message says, for the test"

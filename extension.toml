@@ -1,0 +1,17 @@
+name      = "mide"
+version   = "0.1.0"
+about     = "Works with the mide you have the project open in"
+overrides = ["context"]
+
+[setting.program]
+kind    = "text"
+default = "mide"
+about   = "The mide program, whose mide mcp reaches the editors that run."
+
+[setting.tell_place]
+label   = "Tell where you are"
+default = true
+about   = "Tell the model the file, the cursor and the selection you have in mide when you write to it."
+
+[grant]
+run = ["$program"]

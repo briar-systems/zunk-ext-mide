@@ -1,0 +1,432 @@
+# mide for zunk: the model learns where the user is in the editor, and the user sees where the model is
+#
+# zunk's own tools stay the ones that read and change files, so approval, undo and what is shown of an
+# edit are as without this. mide reads a file again that changed on disk, as a step its own undo takes
+# back, and what is missing for the two to work as one is here:
+#
+# - step.mide tells the model where the user is, when they wrote something
+# - gate.mide holds back calls for files whose newest text only the editor has, and shows what is read
+# - an effect.write entry moves the agent's cursor in mide to what was changed
+# - tool.mide is for what only the editor knows, and context leaves it out while there is none
+#
+# an agent has none of this, as each would be one more connection to the editor. its calls ask the gates
+# of the session it works for, and what it changes is journaled there, so both work for agents too.
+
+use editor
+use place
+use std.list
+use std.math
+use std.text
+use zunk.agent
+use zunk.diff
+use zunk.journal
+use zunk.role
+use zunk.session
+use zunk.store
+use zunk.timer
+use zunk.utf8
+
+# how soon the editor is looked for once zunk is open, and a change is shown once it was journaled,
+# which is right before it is made
+var OPEN_SECONDS: num = 0.05
+var SHOW_SECONDS: num = 0.15
+
+# the longest that the user can be waited for
+var WAIT_MOST: num = 60
+
+# the inputs with the paths that a tool of zunk needs, by the tool
+var TOOL_PATHS: rec = { read: ["path"], write: ["path"], edit: ["path"], move: ["from", "to"], delete: ["path"] }
+
+# whether the user wrote something that the place of theirs was not told with yet
+var is_asked: bool = false
+
+# what the model was told last of where the user is, "" when it does not know of any
+var told: str = ""
+
+# the titles of all agents by their ids, and those of the ones that work in a folder of their own
+var titles: rec = {}
+var isolated: rec = {}
+
+# the agents at work, by the ids of their work. their calls ask the gate, which cannot answer while the
+# user is waited for
+var working: rec = {}
+
+# how many bytes of an agent's title mide takes as its name
+var NAME_BYTES: int = 40
+
+# the changes to show: the last one by each agent, { path, line, name }, under its name or "", and the
+# paths of all
+var changes: rec = {}
+var changed: []str = []
+
+# the context role: leave the editor's tool out while there is no editor
+# ---
+# request: what the context role below takes
+# ret:     what it built
+fun context_take(request: any) any do
+    var built: any = role.call("context", request)
+    if editor.is_on() do
+        ret built
+    end
+    var kept: []any = []
+    for tool in built.tools as []any do
+        if tool.name != "mide" do
+            kept.push(tool)
+        end
+    end
+    built.tools = kept
+    built.withheld = built.withheld or {}
+    built.withheld.mide = "No mide has this folder open. Do without it."
+    ret built
+end
+
+# say whether there is an editor to work with, and what to do if not
+# ---
+# ret: the text for the user
+fun state_describe() str do
+    if editor.is_on() do
+        ret "Working with the mide that has this folder open, instance {editor.instance}"
+    end
+    if editor.why != "" do
+        ret "Not working with mide: {editor.why}"
+    end
+    ret "No mide that lets agents in has this folder open. If yours has, run \"MCP: Turn On or Off\" from its palette (ctrl+p)"
+end
+
+# say once, and never again, what to do when there is no editor to work with
+fun hint_tell() do
+    if store.read("hint") != nil do
+        ret
+    end
+    store.write("hint", true)
+    if not editor.is_on() do
+        journal.append("note", { text: "{state_describe()}. /mide checks it again" })
+    end
+end
+
+# the step.mide role: before the model is asked something new, tell it where the user is
+# ---
+# ret: whether the context has to be built again
+fun step_take(_: any) any do
+    if not is_asked do
+        ret false
+    end
+    is_asked = false
+
+    var was_on: bool = editor.is_on()
+    var is_on: bool = editor.find()
+    hint_tell()
+    var said: str = ""
+    if is_on and session.setting("tell_place") do
+        try do
+            said = editor.user_describe()
+        end
+    end
+    if said == "" or said == told do
+        ret is_on != was_on
+    end
+    told = said
+    journal.append("message", { role: "user", by: "mide", text: "[mide] {said}" })
+    ret true
+end
+
+# find the first line that a change made different
+# ---
+# change: the effect.write entry's payload
+# ret:    the line in the new text
+fun line_find(change: any) int do
+    var before: []str = diff.line_split(journal.blob(change.before or ""))
+    var after: []str = diff.line_split(journal.blob(change.after))
+    var line: int = 1
+    for line < after.len and line <= before.len and before[line] == after[line] do
+        line = line + 1
+    end
+    ret line
+end
+
+# make the name an agent has in mide
+# ---
+# title: its title, or nil for the one the user talks to
+# ret:   the name, or nil
+fun name_make(title: any) any do
+    if title == nil do
+        ret nil
+    end
+    ret (title as str)[..utf8.cut_find(title, NAME_BYTES)]
+end
+
+# take in a change to a file, to show it
+# ---
+# change: the effect.write entry's payload
+fun change_take(change: any) do
+    if not editor.is_on() or change.folder != nil do
+        ret
+    end
+    var path: str = place.path_whole(session.folder(), change.path)
+    if list.find(changed, path) == 0 do
+        changed.push(path)
+    end
+    if change.after != nil do
+        var name: any = name_make(titles["{change.agent}"])
+        changes[name or ""] = { path: path, line: line_find(change), name: name }
+    end
+    timer.set(shower, SHOW_SECONDS)
+end
+
+# show the changes, and tell the user of those that their editor does not have, as it keeps text of
+# theirs that is not saved
+fun change_show() do
+    var shown: rec = changes
+    var paths: []str = changed
+    changes = {}
+    changed = []
+    try do
+        for path in editor.unsaved_list(editor.state_read()) do
+            if list.find(paths, path) != 0 do
+                journal.append("note", { text: "{place.path_show(path)} changed on disk while it has unsaved text in mide, which was left as it is. Saving it there asks before it replaces the change" })
+            end
+        end
+        for _, one in shown do
+            editor.cursor_put(one.path, one.line as int, one.name)
+        end
+    end
+end
+
+# whether a call is about a file with unsaved text, and the way out if it is
+# ---
+# tool:  the tool
+# value: its input
+# title: the title of the agent that calls it, or nil
+# ret:   nil, or why the call cannot go ahead
+fun call_judge(tool: str, value: any, title: any) any do
+    var paths: []str = []
+    for name in TOOL_PATHS[tool] as []any do
+        if value[name] is str do
+            paths.push(place.path_whole(session.folder(), value[name]))
+        end
+    end
+
+    # what is read is shown. an agent cannot read from the editor, and what is on disk is better than nothing
+    if tool == "read" do
+        if paths.len == 1 and editor.cursor_put(paths[1], math.max(value.from or 1, 1) as int, name_make(title)) and title == nil do
+            ret "{value.path} has unsaved changes in mide, so the file on disk is outdated. Read it with the mide tool"
+        end
+        ret nil
+    end
+
+    for unsaved in editor.unsaved_list(editor.state_read()) do
+        for path in paths do
+            if place.path_is_in(path, unsaved) do
+                var said: str = "{place.path_show(unsaved)} has unsaved changes of the user in mide. "
+                if title != nil do
+                    ret said + "Leave it as it is, and say so in your final message"
+                end
+                ret said + "Save it with the mide tool first, then read it again if you have not seen them"
+            end
+        end
+    end
+    ret nil
+end
+
+# the gate role
+# ---
+# call: { role, by, agent, value }
+# ret:  nil to let it go ahead, or why not
+fun call_gate(call: any) any do
+    var tool: str = (call.role as str)[6..]
+    if not editor.is_on() or TOOL_PATHS[tool] == nil or not (call.value is rec) do
+        ret nil
+    end
+    if call.agent != nil and isolated[call.agent] do
+        ret nil
+    end
+
+    # without an editor that answers there is nothing to hold back
+    var reason: any = nil
+    try do
+        reason = call_judge(tool, call.value, call.agent)
+    end
+    ret reason
+end
+
+# get the path of an input of the editor's tool
+# ---
+# input: the input
+# ret:   the whole path, which is in the project
+fun input_path(input: any) str do
+    if (input.path or "") == "" do
+        fail "path is missing"
+    end
+    var path: str = place.path_whole(session.folder(), input.path)
+    if not place.path_is_in(session.folder(), path) do
+        fail "{input.path} is not in the project folder"
+    end
+    ret path
+end
+
+# read a file with unsaved changes. any other is left to the tool read, which has the permission
+# ---
+# input: { path, from }
+# ret:   its lines
+fun unsaved_read(input: any) str do
+    var path: str = input_path(input)
+    if list.find(editor.unsaved_list(editor.state_read()), path) == 0 do
+        ret "[{input.path} has no unsaved changes in mide. use read]"
+    end
+    var found: any = editor.lines_read(path, math.max(input.from or 1, 1) as int, nil)
+    var said: str = text.join(found.lines, "\n")
+    if found.more != nil do
+        said = "{said}\n[more from line {found.more}]"
+    end
+    ret said
+end
+
+# save a file, which is what lets zunk change it and still put back what the user had
+# ---
+# input: { path }
+# ret:   that it was saved
+fun file_save(input: any) str do
+    var answer: any = editor.ask("save", { path: input_path(input) })
+    if not answer.ok do
+        fail "mide did not save it: {answer.text}"
+    end
+    ret "saved {input.path}"
+end
+
+# say where the user is now, or once they have moved
+# ---
+# input: { wait }
+# ret:   the text for the model
+fun user_read(input: any) str do
+    var said: str = ""
+    var is_busy: bool = false
+    for _, is_working in working do
+        is_busy = is_busy or is_working
+    end
+    if (input.wait or 0) > 0 and is_busy do
+        said = "Not waited, as agents are at work. "
+    end
+    or (input.wait or 0) > 0 and not editor.user_wait(math.min(input.wait, WAIT_MOST)) do
+        said = "The user has not moved. "
+    end
+    ret said + (editor.user_describe() or "The user is not in a file of this project")
+end
+
+# tool.mide
+# ---
+# input: { do, path, from, wait }
+# ret:   what the editor says
+fun mide_take(input: any) any do
+    if not editor.is_on() and not editor.find() do
+        fail "no mide has this folder open"
+    end
+    if input["do"] == "user" do
+        ret user_read(input)
+    end
+    if input["do"] == "problems" do
+        var path: any = nil
+        if (input.path or "") != "" do
+            path = input_path(input)
+        end
+        ret editor.problems_describe(path)
+    end
+    if input["do"] == "read" do
+        ret unsaved_read(input)
+    end
+    if input["do"] == "save" do
+        ret file_save(input)
+    end
+    fail "do is user, problems, read or save"
+end
+
+# command.mide: look for the editor again and say what came of it
+# ---
+# ret: nil
+fun state_tell(_: any) any do
+    editor.reset()
+    editor.find()
+    journal.append("note", { text: state_describe() })
+    ret nil
+end
+
+# take in what an agent is called, whether it is at work, and whether it has a folder of its own, where
+# the editor's files are not
+# ---
+# entry: a work.start, work.end or agent.worktree entry
+fun agent_take(entry: any) do
+    if entry.kind == "work.start" and entry.data.kind == "agent" do
+        titles["{entry.data.agent or entry.id}"] = entry.data.title
+        working["{entry.id}"] = true
+    end
+    or entry.kind == "work.end" and entry.data.kind == "agent" do
+        working["{entry.data.work}"] = false
+    end
+    or entry.kind == "agent.worktree" and titles["{entry.data.agent}"] != nil do
+        isolated[titles["{entry.data.agent}"]] = entry.data.worktree != ""
+    end
+end
+
+var shower: int = timer.make(change_show)
+
+if agent.depth() == 0 do
+    # mide mcp is started ahead of the first turn. started in one, it would count as a command of the
+    # turn that undo cannot take back
+    var opener: int = timer.make(fun() do
+        if session.id() != "" do
+            editor.find()
+        end
+    end)
+    timer.set(opener, OPEN_SECONDS)
+
+    role.provide("context", context_take)
+    role.provide("step.mide", step_take)
+    role.provide("gate.mide", call_gate)
+    role.provide("tool.mide", mide_take, {
+        about: "The user's editor. user: where they are and what they selected, or with wait their next move. problems: errors from its language server and last build. read: a file with unsaved changes, as the editor has it. save: write those to disk, needed before you can change the file.",
+        input: {
+            type: "object",
+            properties: {
+                do: { type: "string", enum: ["user", "problems", "read", "save"] },
+                path: { type: "string", description: "Optional for problems" },
+                from: { type: "integer", description: "First line to read" },
+                wait: { type: "integer", description: "Seconds, at most {WAIT_MOST}" }
+            },
+            required: ["do"]
+        },
+        reads: { input: { do: ["user", "problems", "read"], path: true, from: true, wait: true } }
+    })
+    role.provide("command.mide", state_tell, { about: "Show whether zunk works with your mide", is_sessionless: true })
+
+    journal.on("message", fun(entry: any) do
+        var said: any = entry.data
+        is_asked = is_asked or said.role == "user" and said.by == nil and said.from == nil
+    end)
+    journal.on("effect.write", fun(entry: any) do
+        change_take(entry.data)
+    end)
+    journal.on("work.start", agent_take)
+    journal.on("work.end", agent_take)
+    journal.on("agent.worktree", agent_take)
+
+    # what the model was told can be gone with these
+    journal.on("compact", fun(_: any) do
+        told = ""
+    end)
+    journal.on("undo", fun(_: any) do
+        told = ""
+    end)
+    journal.on("setting", fun(entry: any) do
+        if entry.data.extension == "mide" and entry.data.name == "program" do
+            editor.reset()
+        end
+    end)
+
+    # what runs in the background is not ended with the extension
+    journal.on("reopen", fun(_: any) do
+        editor.mcp.close()
+    end)
+
+    for entry in journal.read(1) do
+        agent_take(entry)
+    end
+end

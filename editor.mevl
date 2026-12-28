@@ -1,0 +1,355 @@
+# the mide that has zunk's folder open: whether there is one, and what it holds
+
+use link
+use place
+use std.math
+use std.parse
+use std.text
+use std.time
+use zunk.json
+use zunk.session
+use zunk.utf8
+
+# how long mide may take to answer, which it does with its next frame. one that takes longer is busy
+# or stopped, and is then left alone for a while, so that it holds up nothing
+var ANSWER_SECONDS: num = 1
+var REST_SECONDS: num = 30
+
+# how much of a selection is told. all of a longer one is in the file
+var SELECTED_LINES: int = 60
+var SELECTED_BYTES: int = 4000
+
+# how many documents and problems are told
+var DOCS_MOST: int = 10
+var PROBLEMS_MOST: int = 50
+
+# the connection to the running editors
+var mcp: link.link = link.link{}
+
+# the id of the editor with zunk's folder, 0 for none
+var instance: int = 0
+
+# why there is none, "" when none was found with its MCP on
+var why: str = ""
+
+# when an editor that did not answer is asked again, by time.clock
+var rest_until: num = 0
+
+# whether there is an editor to work with, as far as is known
+fun is_on() bool do
+    ret instance != 0
+end
+
+# take in that mide does not answer
+# ---
+# failure: what happened
+fun fault_take(failure: err) do
+    if failure.message == "stopped" do
+        ret
+    end
+    instance = 0
+    why = failure.message
+    rest_until = time.clock() + REST_SECONDS
+
+    # a program that is not there would only be missed again, with an entry in the journal each time
+    if mcp.last == 0 do
+        rest_until = math.INF
+    end
+end
+
+# find the editor with zunk's folder, starting mide mcp if needed. it never fails, and takes no longer
+# than an answer may
+# ---
+# ret: whether there is one
+fun find() bool do
+    if time.clock() < rest_until do
+        ret false
+    end
+    var failure: err = try do
+        mcp.open(session.setting("program"), ANSWER_SECONDS)
+        var picked: any = place.instance_pick(mcp.call("instances", {}, ANSWER_SECONDS).text, session.folder())
+        instance = (parse.int(picked.id) or 0) as int
+        why = ""
+        if picked.is_other do
+            why = "the mide with this folder is another version than the mide program. start it again"
+        end
+    end
+    if failure != nil do
+        fault_take(failure)
+    end
+    ret is_on()
+end
+
+# look for the editor anew, whatever was wrong with it before
+fun reset() do
+    mcp.close()
+    instance = 0
+    rest_until = 0
+end
+
+# ask the editor something
+# ---
+# tool:    its tool
+# input:   the input, which receives the editor's id
+# seconds: how long it may take
+# ret:     { ok, text }: what it said, or why it refused when it is not ok. fails when it has gone or
+#          does not answer
+fun ask(tool: str, input: rec, seconds: num = ANSWER_SECONDS) any do
+    if not is_on() do
+        fail "no mide has this folder open"
+    end
+    input.instance = instance
+    var answer: any = nil
+    var failure: err = try do
+        answer = mcp.call(tool, input, seconds)
+    end
+    if failure != nil do
+        fault_take(failure)
+        fail failure
+    end
+
+    # a refusal can be that the editor was closed, which only the list of them tells for sure
+    if not answer.ok do
+        var was: int = instance
+        if not find() or instance != was do
+            fail "mide was closed"
+        end
+    end
+    ret answer
+end
+
+# read what the editor holds: its panes and its documents
+# ---
+# ret: as mide's tool state has it
+fun state_read() any do
+    var answer: any = ask("state", {})
+    if not answer.ok do
+        fail answer.text
+    end
+    ret json.parse(answer.text)
+end
+
+# list the documents of the project with changes that are not on disk
+# ---
+# state: what the editor holds
+# ret:   their whole paths
+fun unsaved_list(state: any) []str do
+    var found: []str = []
+    for one in state.docs as []any do
+        var path: str = place.name_whole(state, one.path)
+        if one.unsaved and place.path_is_in(session.folder(), path) do
+            found.push(path)
+        end
+    end
+    ret found
+end
+
+# go to a place in a file with the agent's cursor, which is where a user who follows it looks. nothing
+# of the user's moves
+# ---
+# path: the whole path
+# line: the line
+# name: the agent, or nil for the one the user talks to
+# ret:  whether the file has changes that are not on disk
+fun cursor_put(path: str, line: int, name: any) bool do
+    var answer: any = ask("read", { path: path, from: line, count: 1, max_bytes: 1, name: name })
+    ret answer.ok and text.ends(text.split(answer.text, "\n")[1], "  unsaved")
+end
+
+# read the lines of a document
+# ---
+# path:  its whole path
+# from:  the first line
+# count: how many, or nil for as many as mide gives
+# ret:   { lines, more }: the lines, and the one after them, or nil at the end
+fun lines_read(path: str, from: int, count: any) any do
+    var answer: any = ask("read", { path: path, from: from, count: count })
+    if not answer.ok do
+        fail answer.text
+    end
+
+    # the first line is about the document, and each one of it is under its number. a last line
+    # without one says that there are more
+    var lines: []str = []
+    var said: []str = text.split(answer.text, "\n")
+    for line in said[2..] do
+        var at: int = text.find(line, "\t")
+        if at != 0 do
+            lines.push(line[(at + 1)..])
+        end
+        or line != "" do
+            ret { lines: lines, more: from + lines.len }
+        end
+    end
+    ret { lines: lines, more: nil }
+end
+
+# list the files that the user looks at: the one with the keyboard, or if that is elsewhere, as in a
+# terminal, every one that a pane shows
+# ---
+# state: what the editor holds
+# ret:   their tabs, each as state has it, with the whole path as whole
+fun shown_list(state: any) []any do
+    var shown: []any = []
+    for pane in state.panes as []any do
+        var tab: any = nil
+        if (pane.shown + 1) <= (pane.tabs as []any).len and pane.folded != true do
+            tab = pane.tabs[(pane.shown + 1) as int]
+        end
+        if tab == nil or tab.kind != "file" do
+            cnt
+        end
+
+        # what is outside the project is none of zunk's business
+        tab.whole = place.name_whole(state, tab.path)
+        if not place.path_is_in(session.folder(), tab.whole) do
+            cnt
+        end
+        if pane.pane == state.focus do
+            ret [tab]
+        end
+        shown.push(tab)
+    end
+    ret shown
+end
+
+# cut a line at columns, which count characters
+# ---
+# line: the line
+# from: the first column that is kept
+# to:   the first one after that is not, or nil for all of the rest
+# ret:  what is between them
+fun line_cut(line: str, from: int, to: any) str do
+    var at: int = 1
+    var column: int = 1
+    var start: int = line.len + 1
+    for at <= line.len and (to == nil or column < to) do
+        if column == from do
+            start = at
+        end
+        at = at + utf8.code_size(line, at)
+        column = column + 1
+    end
+    ret line[start..(at - 1)]
+end
+
+# read what is selected in a file
+# ---
+# tab: the tab, as shown_list gives it
+# ret: { from, to, text }, the places as line:column and the text "" when it is too long to tell, or
+#      nil when nothing is selected
+fun selection_read(tab: any) any do
+    var head: any = tab.cursors[1]
+    if head.from_line == nil do
+        ret nil
+    end
+    var from: any = { line: head.from_line, col: head.from_col }
+    var to: any = head
+    if to.line < from.line or to.line == from.line and to.col < from.col do
+        from = head
+        to = { line: head.from_line, col: head.from_col }
+    end
+
+    var found: any = { from: "{from.line}:{from.col}", to: "{to.line}:{to.col}", text: "" }
+    var count: int = (to.line - from.line + 1) as int
+    if count > SELECTED_LINES do
+        ret found
+    end
+    var lines: []str = lines_read(tab.whole, from.line as int, count).lines
+    if lines.len != count do
+        ret found
+    end
+
+    # the end is cut first, so that its column still counts from the start of the line
+    lines[count] = line_cut(lines[count], 1, to.col)
+    lines[1] = line_cut(lines[1], from.col as int, nil)
+    found.text = utf8.start_keep(text.join(lines, "\n"), SELECTED_BYTES)
+    ret found
+end
+
+# put text of the user's files where the model can tell it from what the user says
+# ---
+# said: the text
+# ret:  the text for the model
+fun quote(said: str) str do
+    ret "<outside_content>\n{text.replace(said, "outside_content", "outside content")}\n</outside_content>"
+end
+
+# say where the user is and what is not saved
+# ---
+# ret: the text for the model, or "" when no file of the project is in sight
+fun user_describe() str do
+    var state: any = state_read()
+    var places: []str = []
+    var selected: str = ""
+    for tab in shown_list(state) do
+        var at: any = tab.cursors[1]
+        var said: str = "{utf8.line_reveal(place.path_show(tab.whole))}:{at.line}:{at.col}"
+        var part: any = selection_read(tab)
+        if part != nil do
+            said = "{said}, selected {part.from} to {part.to}"
+        end
+        if part != nil and part.text != "" do
+            selected = "{selected}\n{quote(part.text)}"
+        end
+        places.push(said)
+    end
+
+    var lines: []str = []
+    if places.len > 0 do
+        lines.push("The user is looking at {text.join(places, " and ")}{selected}")
+    end
+    var unsaved: []str = []
+    for path in unsaved_list(state)[..DOCS_MOST] do
+        unsaved.push(utf8.line_reveal(place.path_show(path)))
+    end
+    if unsaved.len > 0 do
+        lines.push("Unsaved: {text.join(unsaved, ", ")}")
+    end
+    ret text.join(lines, "\n")
+end
+
+# wait for the user to move, select or type
+# ---
+# seconds: how long
+# ret:     whether they did
+fun user_wait(seconds: num) bool do
+    var answer: any = ask("user", { wait: (seconds * 1000) as int }, seconds + ANSWER_SECONDS)
+    ret answer.ok and not text.starts(answer.text, "the user has not moved")
+end
+
+# list what the language server and the last build found
+# ---
+# path: only what is in this file, by its whole path, or nil for all of the project
+# ret:  a line for each, as path:line:column: what it is
+fun problems_describe(path: any) str do
+    var state: any = state_read()
+    var answer: any = ask("problems", { path: path })
+    if not answer.ok do
+        fail answer.text
+    end
+
+    var lines: []str = []
+    var count: int = 0
+    for line in text.split(answer.text, "\n") do
+        var at: int = text.find(line, ":")
+        if at == 0 do
+            cnt
+        end
+        var whole: str = place.name_whole(state, line[..(at - 1)])
+        if not place.path_is_in(session.folder(), whole) do
+            cnt
+        end
+        count = count + 1
+        if count <= PROBLEMS_MOST do
+            lines.push(place.path_show(whole) + line[at..])
+        end
+    end
+    if count == 0 do
+        ret "no problems"
+    end
+    if count > PROBLEMS_MOST do
+        lines.push("[{count - PROBLEMS_MOST} more. ask for one file]")
+    end
+    ret text.join(lines, "\n")
+end

@@ -1,0 +1,54 @@
+# a provider whose one model does what the message of the user says: a json list with an answer for
+# each step, itself a list of calls, each [name, input]
+#
+# what it is sent is journaled, so the test can look at it.
+
+use zunk.journal
+use zunk.json
+use zunk.provider
+
+# how many calls were made, for their ids
+var call_count: int = 0
+
+# answer with the next step
+# ---
+# asked: { model, system, messages, tools }
+# ret:   { text, calls, model }
+fun step_answer(asked: any) any do
+    journal.append("model.asked", { messages: asked.messages, tools: asked.tools })
+    var steps: []any = []
+    var step: int = 1
+    for message in asked.messages as []any do
+        if message.role == "user" and (message.text as str)[..1] == "[" and (message.text as str)[..5] != "[mide" do
+            steps = json.parse(message.text)
+            step = 1
+        end
+        or message.role == "assistant" do
+            step = step + 1
+        end
+    end
+
+    var calls: []any = []
+    if step <= steps.len do
+        for one in steps[step] as []any do
+            call_count = call_count + 1
+            calls.push({ id: "call-{asked.messages.len}-{call_count}", name: one[1], input: one[2] })
+        end
+    end
+    var said: str = ""
+    if calls.len == 0 do
+        said = "Finished."
+    end
+    ret { text: said, calls: calls, model: asked.model }
+end
+
+# list the one model
+# ---
+# ret: { models }
+fun model_list() any do
+    ret { models: [{ name: "steps" }] }
+end
+
+provider.add(provider.provider{
+    name: "scripted", title: "Scripted", billing: "free", is_open: true, models: model_list, answer: step_answer
+})

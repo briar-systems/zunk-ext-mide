@@ -1,0 +1,168 @@
+# the connection to the editors: `mide mcp`, a program that carries calls to the ones that run
+#
+# it speaks the model context protocol, a json message on each line. zunk has a client for that in its
+# mcp extension, but no module with it, so this is the little of one that calls of tools need.
+
+use std.math
+use std.text
+use std.time
+use zunk.json
+use zunk.process
+
+# the version of the protocol that is asked for
+var PROTOCOL: str = "2025-06-18"
+
+# how long the program is waited for at a time, in milliseconds
+var LOOK_MS: num = 250
+
+# a connection
+# ---
+# job:    the number of the running program, 0 for none
+# offset: how much of its output was read
+# buffer: what it wrote since its last whole line
+# last:   the id of the last request, 0 when the program was never started
+def link as {
+    job:    int
+    offset: int
+    buffer: str
+    last:   int
+}
+
+# start the program, unless it runs already
+# ---
+# program: its name
+# seconds: how long it may take to answer
+fun link.open(program: str, seconds: num) do
+    if this.job != 0 do
+        ret
+    end
+    this.offset = 0
+    this.buffer = ""
+    this.job = process.start_pipe([program, "mcp"])
+    process.keep(this.job)
+
+    var failure: err = try do
+        this.request("initialize", {
+            protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "zunk", version: "1" }
+        }, seconds)
+        this.send({ method: "notifications/initialized" })
+    end
+    if failure != nil do
+        this.close()
+        fail failure
+    end
+end
+
+# end the program
+fun link.close() do
+    if this.job == 0 do
+        ret
+    end
+    var job: int = this.job
+    this.job = 0
+    try do
+        process.stop(job)
+    end
+end
+
+# send a message
+# ---
+# message: the message, without the version of the protocol
+fun link.send(message: rec) do
+    message.jsonrpc = "2.0"
+    process.write(this.job, json.write(message) + "\n")
+end
+
+# take the next whole line the program wrote
+# ---
+# ret: the line, or nil when there is none yet
+fun link.line_take() str do
+    var end_at: int = text.find(this.buffer, "\n")
+    if end_at == 0 do
+        ret nil
+    end
+    var line: str = this.buffer[..(end_at - 1)]
+    this.buffer = this.buffer[(end_at + 1)..]
+    ret line
+end
+
+# wait for the answer to a request
+# ---
+# id:      its id
+# seconds: how long to wait
+# ret:     the answer, { result, error }. fails when there is none
+fun link.answer_wait(id: int, seconds: num) any do
+    var until: num = time.clock() + seconds
+    for do
+        var seen: rec = process.look(this.job, this.offset)
+        this.offset = seen.offset as int
+        this.buffer = this.buffer + (seen.output or "")
+        for do
+            var line: str = this.line_take()
+            if line == nil do
+                brk
+            end
+
+            # an answer that comes after it was given up on is passed over
+            var message: any = json.parse(line)
+            if message.id == id do
+                ret message
+            end
+        end
+
+        if seen.ended != "running" do
+            this.job = 0
+            fail "mide mcp ended"
+        end
+        var left: num = (until - time.clock()) * 1000
+        if left <= 0 do
+            fail "mide does not answer"
+        end
+        process.wait_output(this.job, math.ceil(math.min(left, LOOK_MS)) as int, 1)
+    end
+    ret nil
+end
+
+# send a request and wait for its result
+# ---
+# method:  what is asked for
+# params:  what goes with it
+# seconds: how long to wait
+# ret:     the result
+fun link.request(method: str, params: rec, seconds: num) any do
+    this.last = this.last + 1
+    var id: int = this.last
+    this.send({ id: id, method: method, params: params })
+
+    # mide mcp carries one call at a time, so one that nobody waits for would hold up the next
+    var answer: any = nil
+    var failure: err = try do
+        answer = this.answer_wait(id, seconds)
+    end
+    if failure != nil do
+        # it can be the program that has gone
+        try do
+            this.send({ method: "notifications/cancelled", params: { requestId: id } })
+        end
+        fail failure
+    end
+    if answer.error != nil do
+        fail "{answer.error.message}"
+    end
+    ret answer.result
+end
+
+# call a tool of mide
+# ---
+# name:    the tool
+# input:   its input
+# seconds: how long to wait
+# ret:     { ok, text }: what it said, or why it refused when it is not ok
+fun link.call(name: str, input: rec, seconds: num) any do
+    var result: any = this.request("tools/call", { name: name, arguments: input }, seconds)
+    var said: []str = []
+    for item in result.content as []any do
+        said.push(item.text or "")
+    end
+    ret { ok: result.isError != true, text: text.join(said, "\n") }
+end

@@ -82,7 +82,10 @@ class Sandbox:
         if not files:
             return []
         newest = max(files, key=lambda file: file.stat().st_mtime_ns)
-        return [json.loads(line) for line in newest.read_text().splitlines() if line.strip()]
+
+        # what is behind the last end of a line is still being written
+        whole = newest.read_text().rpartition("\n")[0]
+        return [json.loads(line) for line in whole.splitlines() if line.strip()]
 
 
 class Editor:

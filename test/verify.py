@@ -91,7 +91,9 @@ def verify(box):
     said = results(got)
     check("the outdated file is not read, and the document is", "unsaved changes" in said[0] and said[1].startswith("zone\ntwo"), said)
     check("nothing changes the file under it", all("unsaved changes" in one for one in said[2:]) and file.read_text() == TEXT and editor.text("a.txt") == "z" + TEXT, said)
-    start = zunk.begin([["agent", {"title": "Helper", "task": json.dumps([[edit]])}]], [["mide", {"do": "user", "wait": 30}]])
+
+    # the agent is still at work when the user is waited for
+    start = zunk.begin([["agent", {"title": "Helper", "task": json.dumps([[["hold", 1.5], edit]])}]], [["mide", {"do": "user", "wait": 30}]])
     wait_for("the agent", lambda: any(one["kind"] == "work.end" for one in box.entries()[start:]), 5)
     said = results(zunk.end(start))
     check("an agent is not held up while the user is waited for", said[1].startswith("Not waited"), said)

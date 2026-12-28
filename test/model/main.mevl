@@ -1,11 +1,13 @@
 # a provider whose one model does what the message of the user says: a json list with an answer for
-# each step, itself a list of calls, each [name, input]
+# each step, itself a list of calls, each [name, input]. the call "hold" is none: the model thinks for
+# as many seconds as its input says
 #
 # what it is sent is journaled, so the test can look at it.
 
 use zunk.journal
 use zunk.json
 use zunk.provider
+use zunk.session
 
 # how many calls were made, for their ids
 var call_count: int = 0
@@ -31,6 +33,10 @@ fun step_answer(asked: any) any do
     var calls: []any = []
     if step <= steps.len do
         for one in steps[step] as []any do
+            if one[1] == "hold" do
+                session.sleep(one[2])
+                cnt
+            end
             call_count = call_count + 1
             calls.push({ id: "call-{asked.messages.len}-{call_count}", name: one[1], input: one[2] })
         end

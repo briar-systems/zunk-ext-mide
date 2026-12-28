@@ -49,6 +49,7 @@ One tool, `mide`, adds about 640 bytes to each request while an editor is there.
 
 ## Limits
 
+- Linux and macOS only. On Windows it stays off.
 - Shell commands can change files with unsaved text. mide keeps the text and asks before it saves over the change.
 - A selection of more than 60 lines is told by its place only, and its text is cut at 4000 bytes.
 - mide shows the agent in a file that is not open only while you follow it.

@@ -65,6 +65,13 @@ fun find() bool do
     if time.clock() < rest_until do
         ret false
     end
+
+    # the paths of windows are written in ways that place does not know
+    if not text.starts(session.folder(), "/") do
+        why = "this works on Linux and macOS only"
+        rest_until = math.INF
+        ret false
+    end
     var failure: err = try do
         mcp.open(session.setting("program"), ANSWER_SECONDS)
         var picked: any = place.instance_pick(mcp.call("instances", {}, ANSWER_SECONDS).text, session.folder())

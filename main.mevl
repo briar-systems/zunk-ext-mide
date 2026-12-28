@@ -7,7 +7,7 @@
 # - step.mide tells the model where the user is, when they wrote something
 # - gate.mide holds back calls for files whose newest text only the editor has, and shows what is read
 # - an effect.write entry moves the agent's cursor in mide to what was changed
-# - tool.mide is for what only the editor knows, and context leaves it out while there is none
+# - tool.mide is for what only the editor knows, and tool.mide_call is for pairing in it
 #
 # an agent has none of this, as each would be one more connection to the editor. its calls ask the gates
 # of the session it works for, and what it changes is journaled there, so both work for agents too.
@@ -59,25 +59,14 @@ var NAME_BYTES: int = 40
 var changes: rec = {}
 var changed: []str = []
 
-# the context role: leave the editor's tool out while there is no editor
+# applies.mide: both tools need the editor of this project
 # ---
-# request: what the context role below takes
-# ret:     what it built
-fun context_take(request: any) any do
-    var built: any = role.call("context", request)
-    if editor.is_on() do
-        ret built
+# ret: why they are left out, or nil when they can be offered
+fun tools_apply(_: any) any do
+    if not editor.is_on() do
+        ret "No mide has this folder open. Do without it."
     end
-    var kept: []any = []
-    for tool in built.tools as []any do
-        if tool.name != "mide" do
-            kept.push(tool)
-        end
-    end
-    built.tools = kept
-    built.withheld = built.withheld or {}
-    built.withheld.mide = "No mide has this folder open. Do without it."
-    ret built
+    ret nil
 end
 
 # say whether there is an editor to work with, and what to do if not
@@ -203,6 +192,15 @@ fun call_judge(tool: str, value: any, title: any) any do
     for name in TOOL_PATHS[tool] as []any do
         if value[name] is str do
             paths.push(place.path_whole(session.folder(), value[name]))
+        end
+    end
+
+    # each edit without a path uses the outer one, already checked above
+    if tool == "edit" and value.edits is []any do
+        for edit in value.edits as []any do
+            if edit is rec and edit.path is str do
+                paths.push(place.path_whole(session.folder(), edit.path))
+            end
         end
     end
 
@@ -378,10 +376,11 @@ if agent.depth() == 0 do
     end)
     timer.set(opener, OPEN_SECONDS)
 
-    role.provide("context", context_take)
+    role.provide("applies.mide", tools_apply)
     role.provide("step.mide", step_take)
     role.provide("gate.mide", call_gate)
     role.provide("tool.mide", mide_take, {
+        applies: "mide",
         about: "The user's editor. user: where they are and what they selected, or with wait their next move. problems: errors from its language server and last build. read: a file with unsaved changes, as the editor has it. save: write those to disk, needed before you can change the file.",
         input: {
             type: "object",

@@ -92,6 +92,10 @@ def verify(box):
     check("the outdated file is not read, and the document is", "unsaved changes" in said[0] and said[1].startswith("zone\ntwo"), said)
     check("nothing changes the file under it", all("unsaved changes" in one for one in said[2:]) and file.read_text() == TEXT and editor.text("a.txt") == "z" + TEXT, said)
 
+    batch = ["edit", {"path": "b.txt", "edits": [{"old": "alpha", "new": "A"}, edit[1]]}]
+    said = results(zunk.turn([batch]))
+    check("one unsaved document holds back the whole edit", "unsaved changes" in said[0] and file.read_text() == TEXT and (box.project / "b.txt").read_text() == "alpha\nbeta\n", said)
+
     # the agent is still at work when the user is waited for
     start = zunk.begin([["agent", {"title": "Helper", "task": json.dumps([[["hold", 1.5], edit]])}]], [["mide", {"do": "user", "wait": 30}]])
     wait_for("the agent", lambda: any(one["kind"] == "work.end" for one in box.entries()[start:]), 5)

@@ -1,7 +1,6 @@
 name      = "mide"
-version   = "0.1.0"
+version   = "0.2.0"
 about     = "Works with the mide you have the project open in"
-overrides = ["context"]
 
 [setting.program]
 kind    = "text"

@@ -26,9 +26,9 @@ def asked(entries):
     return [one["data"] for one in entries if one["kind"] == "model.asked"]
 
 
-def has_tool(request):
+def has_tool(request, name="mide"):
     """Whether a request offers the tool of the extension."""
-    return any(tool["name"] == "mide" for tool in request["tools"])
+    return any(tool["name"] == name for tool in request["tools"])
 
 
 def places(entries):
@@ -57,7 +57,8 @@ def verify(box):
     zunk = Session(box, host)
     first = zunk.turn([read])
     second = zunk.turn([read])
-    check("the tool is not offered, and the model is told nothing", not any(map(has_tool, asked(first + second))) and not places(first + second))
+    offered = any(has_tool(request, name) for request in asked(first + second) for name in ("mide", "mide_call"))
+    check("neither tool is offered, and the model is told nothing", not offered and not places(first + second))
     check("zunk's own tools work", results(first + second) == [TEXT.strip()] * 2, results(first + second))
     check("how to turn it on is said once", len(notes(first + second)) == 1 and "MCP: Turn On" in notes(first)[0], notes(first + second))
 
@@ -75,6 +76,29 @@ def verify(box):
     check("it is known too while the keyboard is in a terminal", "a.txt:3:2, selected" in results(got)[0], results(got))
     editor.call("open", path="a.txt", line=1, keep=True)
 
+    print("working in the editor")
+    query = ["mide", {"do": "tools"}]
+    got = zunk.turn([query], [["mide", {"do": "tools", "tool": "replace"}]])
+    listed, described = results(got)
+    check("the native tools and their arguments come on request", "replace" in listed and "instances" not in listed and '"version"' in described and '"instance"' not in described, [listed, described])
+    check("the call tool is offered too", has_tool(asked(got)[0], "mide_call"))
+    start = zunk.begin([["mide_call", {"tool": "read", "arguments": {"path": "a.txt", "count": 2}}]])
+    zunk.see("Allow mide_call?")
+    zunk.agree()
+    said = results(zunk.end(start))[0]
+    check("the chosen editor answers, with the source marked", "from mide, not the user or zunk" in said and "two" in said and "three" not in said, said)
+
+    start = zunk.begin([["mide_call", {"tool": "state", "arguments": {"instance": host.process.pid}}]])
+    zunk.see("Allow mide_call?")
+    zunk.agree()
+    said = results(zunk.end(start))[0]
+    check("a call cannot switch editors", "always the one with this project open" in said, said)
+    start = zunk.begin([["mide_call", {"tool": "shell", "arguments": {"command": "pwd"}}]])
+    zunk.see("Allow mide_call?")
+    zunk.agree()
+    said = results(zunk.end(start))[0]
+    check("commands run in the project editor", str(box.project) in said, said)
+
     print("an edit and its undo")
     zunk.turn([["edit", {"path": "a.txt", "old": "three", "new": "THREE"}]])
     wait_for("the edit in the document", lambda: editor.text("a.txt") == TEXT.replace("three", "THREE"))
@@ -85,12 +109,24 @@ def verify(box):
     check("/undo restores the file and the document", file.read_text() == TEXT and not editor.document("a.txt")["unsaved"])
 
     print("unsaved text")
-    editor.call("keys", keys=["home", "Z"], screen=False)
+    version = editor.document("a.txt")["version"]
+    change = {"path": "a.txt", "version": version, "old": "one", "new": "zone", "save": False}
+    start = zunk.begin([["mide_call", {"tool": "replace", "arguments": change}]])
+    zunk.see("Allow mide_call?")
+    check("the live edit waits for approval", editor.text("a.txt") == TEXT)
+    zunk.agree()
+    said = results(zunk.end(start))
+    check("the edit is in the document alone", editor.text("a.txt") == "z" + TEXT and file.read_text() == TEXT, said)
+    editor.call("open", path="a.txt", line=1, col=2, keep=True)
     edit = ["edit", {"path": "a.txt", "old": "two", "new": "TWO"}]
     got = zunk.turn([read], [["mide", {"do": "read", "path": "a.txt"}]], [edit], [["write", {"path": "a.txt", "text": ""}]], [["delete", {"path": "a.txt"}]])
     said = results(got)
     check("the outdated file is not read, and the document is", "unsaved changes" in said[0] and said[1].startswith("zone\ntwo"), said)
     check("nothing changes the file under it", all("unsaved changes" in one for one in said[2:]) and file.read_text() == TEXT and editor.text("a.txt") == "z" + TEXT, said)
+
+    batch = ["edit", {"path": "b.txt", "edits": [{"old": "alpha", "new": "A"}, edit[1]]}]
+    said = results(zunk.turn([batch]))
+    check("one unsaved document holds back the whole edit", "unsaved changes" in said[0] and file.read_text() == TEXT and (box.project / "b.txt").read_text() == "alpha\nbeta\n", said)
 
     # the agent is still at work when the user is waited for
     start = zunk.begin([["agent", {"title": "Helper", "task": json.dumps([[["hold", 1.5], edit]])}]], [["mide", {"do": "user", "wait": 30}]])

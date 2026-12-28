@@ -125,6 +125,32 @@ fun ask(tool: str, input: rec, seconds: num = ANSWER_SECONDS) any do
     ret answer
 end
 
+# list the tools of this mide, or describe the arguments of one. the connection chooses the instance
+# ---
+# name: a tool name, or empty to list them
+# ret:  the names or the description
+fun tools_describe(name: str) str do
+    var found: any = mcp.request("tools/list", {}, ANSWER_SECONDS)
+    var names: []str = []
+    for tool in found.tools as []any do
+        if tool.name == "instances" do
+            cnt
+        end
+        if name == tool.name do
+            tool.inputSchema.properties.instance = nil
+            if name == "shell" do
+                tool.inputSchema.properties.until_exit = nil
+            end
+            ret "{tool.description}\n{json.write(tool.inputSchema)}"
+        end
+        names.push(tool.name)
+    end
+    if name != "" do
+        fail "no such mide tool: {name}"
+    end
+    ret text.join(names, ", ")
+end
+
 # read what the editor holds: its panes and its documents
 # ---
 # ret: as mide's tool state has it

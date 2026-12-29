@@ -74,11 +74,16 @@ fun find() bool do
     end
     var failure: err = try do
         mcp.open(session.setting("program"), ANSWER_SECONDS)
-        var picked: any = place.instance_pick(mcp.call("instances", {}, ANSWER_SECONDS).text, session.folder())
+        var pin: num = session.setting("instance")
+        var listed: str = mcp.call("instances", {}, ANSWER_SECONDS).text
+        var picked: any = place.instance_pick(listed, session.folder(), pin)
         instance = (parse.int(picked.id) or 0) as int
         why = ""
         if picked.is_other do
             why = "the mide with this folder is another version than the mide program. start it again"
+        end
+        or pin != 0 and not is_on() do
+            why = "instance {pin} is unavailable or does not match this project. set mide.instance to 0 to choose automatically"
         end
     end
     if failure != nil do
@@ -310,8 +315,9 @@ end
 
 # say where the user is and what is not saved
 # ---
-# ret: the text for the model, or "" when no file of the project is in sight
-fun user_describe() str do
+# explicit: include the editor and keyboard focus on a direct request
+# ret:      the text for the model, empty when there is nothing to add to a prompt
+fun user_describe(explicit: bool = false) str do
     var state: any = state_read()
     var places: []str = []
     var selected: str = ""
@@ -329,6 +335,9 @@ fun user_describe() str do
     end
 
     var lines: []str = []
+    if explicit do
+        lines.push("mide instance {instance}, keyboard in {state.keyboard}")
+    end
     if places.len > 0 do
         lines.push("The user is looking at {text.join(places, " and ")}{selected}")
     end

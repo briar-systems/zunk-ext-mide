@@ -1,11 +1,19 @@
 name      = "mide"
-version   = "0.2.0"
+version   = "0.3.0"
 about     = "Works with the mide you have the project open in"
 
 [setting.program]
 kind    = "text"
 default = "mide"
 about   = "The mide program, whose mide mcp reaches the editors that run."
+
+[setting.instance]
+label   = "Editor instance"
+default = 0
+min     = 0
+step    = 1
+empty   = "Automatic"
+about   = "Only use this running mide instance if it matches the project. 0 selects automatically."
 
 [setting.tell_place]
 label   = "Tell where you are"

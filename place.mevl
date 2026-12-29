@@ -76,16 +76,17 @@ end
 # ---
 # listed: what the tool instances says, a line for each editor: instance, its id and its folders
 # folder: the folder
-# ret:    { id, is_other }: the editor's id, 0 for none, and whether the one there is cannot be
+# pin:    only consider this instance, 0 for automatic selection
+# ret:    { id, is_other }: the editor's id, "" for none, and whether the one there is cannot be
 #         talked to, as it is another version than mide mcp
-fun instance_pick(listed: str, folder: str) any do
+fun instance_pick(listed: str, folder: str, pin: num) any do
     var held: any = { id: "", depth: 0 }
     var within: []str = []
     var is_other: bool = false
     for line in text.split(listed, "\n") do
         var parts: []str = text.split(line, " ")
         var at: int = text.find(line, "  ")
-        if parts[1] != "instance" or at == 0 do
+        if parts[1] != "instance" or at == 0 or (pin != 0 and parts[2] != "{pin}") do
             cnt
         end
 

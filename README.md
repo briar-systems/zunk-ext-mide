@@ -43,13 +43,16 @@ While the editor is there, `mide` offers these actions:
 
 **Approving a native call lets the model work in the editor as you can.** That includes the other open folders, the keyboard and the shell. Check the arguments. The default policy asks even for native reads. For changes with zunk undo, keep using zunk's file tools. When pairing in a live buffer, read it first and pass its version with the change. Use mide's undo for those edits. Neither zunk undo nor mide undo takes back a shell command.
 
-`/mide` shows whether zunk works with an editor, and looks for it again.
+`/mide` looks again and shows the selected instance. Asking the `user` tool directly also gives the instance and keyboard focus, even when a canvas covers the only file.
+
+If more than one editor has the project open, start zunk with `zunk -s mide.instance=1234` using the running editor's ID. This works for any root of a multi-folder project. A missing or unrelated instance leaves the integration off rather than choosing another editor. IDs change when mide restarts.
 
 ## Settings
 
 | Setting | Default | |
 |---|---|---|
 | `mide.program` | `mide` | The program to run |
+| `mide.instance` | `0` | Use only a matching instance with this ID, or `0` for automatic selection |
 | `mide.tell_place` | `true` | Tell the model where you are when you write to it |
 
 ## Limits

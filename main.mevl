@@ -314,7 +314,7 @@ fun user_read(input: any) str do
     or (input.wait or 0) > 0 and not editor.user_wait(math.min(input.wait, WAIT_MOST)) do
         said = "The user has not moved. "
     end
-    ret said + (editor.user_describe() or "The user is not in a file of this project")
+    ret said + editor.user_describe(true)
 end
 
 # tool.mide

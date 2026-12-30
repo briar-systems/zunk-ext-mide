@@ -458,9 +458,11 @@ if agent.depth() == 0 do
     journal.on("effect.write", fun(entry: any) do
         change_take(entry.data)
     end)
-    journal.on("work.start", agent_take)
-    journal.on("work.end", agent_take)
-    journal.on("agent.worktree", agent_take)
+
+    var agent_kinds: []str = ["work.start", "work.end", "agent.worktree"]
+    for kind in agent_kinds do
+        journal.on(kind, agent_take)
+    end
 
     # what the model was told can be gone with these
     journal.on("compact", fun(_: any) do
@@ -480,7 +482,7 @@ if agent.depth() == 0 do
         editor.mcp.close()
     end)
 
-    for entry in journal.read(1) do
+    for entry in journal.read(1, agent_kinds) do
         agent_take(entry)
     end
 end

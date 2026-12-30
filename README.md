@@ -8,7 +8,7 @@ Connects [zunk](https://github.com/briar-systems/zunk) to the [mide](https://git
 zunk install https://github.com/briar-systems/zunk-ext-mide
 ```
 
-Requires zunk 0.2.0 or later. It asks for permission to run `mide`. There is no need to configure a separate MCP server or choose a provider of `context`.
+Requires zunk 0.3.0 or later. It asks for permission to run `mide`. There is no need to configure a separate MCP server or choose a provider of `context`.
 
 It needs mide on the path, with MCP on: run "MCP: Turn On or Off" from the palette, or set this in mide's `config.toml`.
 

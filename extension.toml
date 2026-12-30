@@ -1,5 +1,5 @@
 name      = "mide"
-version   = "0.3.0"
+version   = "0.4.0"
 about     = "Works with the mide you have the project open in"
 
 [setting.program]
